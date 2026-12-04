@@ -3,6 +3,8 @@ import { useLanguage } from "@/hooks/use-language";
 import { localizeNode } from "@/lib/i18n";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { useServerFn } from "@tanstack/react-start";
+import { loginTeacherSkowla } from "@/lib/skowla.functions";
 import { Eye, EyeOff, Lock, Mail, Phone, ShieldCheck, Wallet, GraduationCap } from "lucide-react";
 import { toast } from "@/lib/notify";
 import { Owl, Wordmark } from "@/components/skowla/Brand";
@@ -45,6 +47,7 @@ export const Route = createFileRoute("/")({
 function LoginPage() {
   const { t: tr, locale } = useLanguage();
   const navigate = useNavigate();
+  const teacherLogin = useServerFn(loginTeacherSkowla);
   const [role, setRole] = useState<Role>("teacher");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -70,6 +73,22 @@ function LoginPage() {
     }
     setLoading(true);
     const user = authenticate(role, email, password);
+    if (!user && role === "teacher") {
+      void teacherLogin({ data: { email: email.trim(), password } })
+        .then((result) => {
+          if (!result.ok) {
+            setError(result.error);
+            return;
+          }
+          const session = startSession({ ...result.teacher, role: "teacher", title: "Teacher", password: "" });
+          actions.updateTeacherProfile({ name: result.teacher.name, email: result.teacher.email, phone: "" });
+          toast.success(`Welcome back, ${session.shortName}!`);
+          void navigate({ to: "/teacher", replace: true });
+        })
+        .catch(() => setError("Unable to connect to Skowla. Please try again."))
+        .finally(() => setLoading(false));
+      return;
+    }
     if (!user && role === "parent") {
       void loginParentCbs({ data: { username: email, password } })
         .then((res) => {
@@ -94,6 +113,7 @@ function LoginPage() {
         return;
       }
       startSession(user);
+      if (user.role === "teacher") actions.updateTeacherProfile({ name: user.name, email: user.email });
       if (user.role === "parent") actions.resetDemoFamily();
       toast.success(`Welcome back, ${user.shortName}!`);
       void navigate({ to: homeFor(user.role), replace: true });
