@@ -32,15 +32,42 @@ export const loginParentCbs = createServerFn({ method: "POST" })
     else body["userCode"] = u;
 
     let res: Response;
-    try {
-      res = await fetch(`${cbsBase()}/api/v1/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify(body),
-      });
-    } catch {
-      return { ok: false, error: "Unable to connect to CBS. Please try again." };
-    }
+
+try {
+  const loginUrl = `${cbsBase()}/api/v1/auth/login`;
+
+  console.log("[CBS Login] URL:", loginUrl);
+  console.log("[CBS Login] API key configured:", !!apiKey);
+
+  res = await fetch(loginUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  console.log("[CBS Login] Status:", res.status);
+
+  if (!res.ok) {
+    console.error("[CBS Login] Request failed:", {
+      status: res.status,
+      statusText: res.statusText,
+      contentType: res.headers.get("content-type"),
+    });
+  }
+
+} catch (error) {
+  console.error("[CBS Login] Connection error:", error);
+
+  return {
+    ok: false,
+    error: "Unable to connect to CBS. Please try again.",
+  };
+}
     if (res.status === 401 || res.status === 400) return { ok: false, error: "Invalid username or password." };
     if (res.status === 403) return { ok: false, error: "Your account is not allowed to login." };
     if (!res.ok) return { ok: false, error: "Unable to connect to CBS. Please try again." };

@@ -1,14 +1,17 @@
 import { useLanguage } from "@/hooks/use-language";
 import { localizeNode } from "@/lib/i18n";
 import { createFileRoute } from "@tanstack/react-router";
-import { Leaf, Lightbulb, Minus, Plus, ShoppingBag, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Leaf, Lightbulb, Minus, Plus, ShoppingBag, X, Utensils } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "@/lib/notify";
 import { Card, Section } from "@/components/skowla/AppShell";
 import { ParentHeader } from "@/components/skowla/ParentHeader";
 import { PersonAvatar } from "@/components/skowla/PersonAvatar";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { useServerFn } from "@tanstack/react-start";
+
+import { getCanteenMenu, type CanteenMenuResult, } from "@/lib/canteen.functions";
 import {
   Dialog,
   DialogContent,
@@ -24,7 +27,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { menuItems, type MenuItem } from "@/lib/data";
 import { actions, rm, useAppState } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
@@ -68,7 +70,6 @@ function serveDays() {
   });
 }
 
-type Cat = "all" | "healthy" | "bento";
 
 function Canteen() {
   const { t: tr, locale } = useLanguage();
@@ -76,27 +77,104 @@ function Canteen() {
   const [dietOpen, setDietOpen] = useState(false);
   const [childId, setChildId] = useState(children[0]?.id ?? "");
   const child = children.find((c) => c.id === childId) ?? children[0];
+  const fetchCanteenMenu = useServerFn(getCanteenMenu);
+
+  const [menuResult, setMenuResult] =
+    useState<CanteenMenuResult | null>(null);
+
+  const [menuLoading, setMenuLoading] = useState(true);
+  const [menuError, setMenuError] = useState("");
+
+  const selectedChildId = child?.id;
+
+  useEffect(() => {
+    let cancelled = false;
+
+    setMenuResult(null);
+    setMenuError("");
+    setMenuLoading(true);
+
+    async function loadMenu() {
+      try {
+        const token = localStorage.getItem("cbsAccessToken");
+
+        if (!token || !selectedChildId) {
+          throw new Error("Please log in and select a child.");
+        }
+
+        const result = await fetchCanteenMenu({
+          data: {
+            token,
+            childId: selectedChildId,
+          },
+        });
+
+        if (cancelled) return;
+
+        if (!result.success) {
+          throw new Error(
+            result.message ?? "Unable to load canteen menu."
+          );
+        }
+
+        setMenuResult(result);
+
+        console.log("Odoo canteen menu:", result);
+      } catch (error) {
+        if (!cancelled) {
+          setMenuError(
+            error instanceof Error
+              ? error.message
+              : "Unable to load canteen menu."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setMenuLoading(false);
+        }
+      }
+    }
+
+    void loadMenu();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedChildId, fetchCanteenMenu]);
   const days = useMemo(serveDays, []);
   const [day, setDay] = useState((days.find((d) => !d.closed) ?? days[6]!).key);
-  const [cat, setCat] = useState<Cat>("all");
-  const [diet, setDiet] = useState(false);
-  const [noPeanut, setNoPeanut] = useState(true);
-  const [noLactose, setNoLactose] = useState(false);
   const [cart, setCart] = useState<Record<string, number>>({});
   const [tipOpen, setTipOpen] = useState(true);
 
   const selectedDay = days.find((d) => d.key === day)!;
-  const filtered = menuItems.filter(
-    (m) =>
-      (!diet || m.dietApproved) &&
-      !(noPeanut && m.allergens.includes("peanut")) &&
-      !(noLactose && m.allergens.includes("lactose")),
-  );
-  const visible = filtered.filter((m) => cat === "all" || m.category === cat);
-  const cartItems = menuItems
-    .filter((m) => (cart[m.id] ?? 0) > 0)
-    .map((m) => ({ ...m, qty: cart[m.id] ?? 0 }));
-  const cartTotal = cartItems.reduce((t, i) => t + i.price * i.qty, 0);
+  const menuItems =
+  !menuLoading &&
+  !menuError &&
+  menuResult?.student &&
+    child?.className === `SKOOLA-STUDENT-${menuResult.student.id}`
+      ? (menuResult.products ?? []).map((p) => ({
+      id: String(p.product_id),
+      name: p.name,
+      price: Number(p.price),
+      image: p.image ?? null,
+      availableQuantity: Number(p.available_quantity),
+      isAvailable: p.is_available,
+  }))
+    : [];
+
+const visible = menuItems;
+
+const cartItems = menuItems
+  .filter((m) => (cart[m.id] ?? 0) > 0)
+  .map((m) => ({
+    ...m,
+    qty: cart[m.id] ?? 0,
+  }));
+
+const cartTotal = cartItems.reduce(
+  (t, i) => t + i.price * i.qty,
+  0
+);
 
   if (!child) return null;
   const info = dietInfo[child.id];
@@ -114,32 +192,45 @@ function Canteen() {
     })
     .reduce((t, x) => t - x.amount, 0);
 
-  function add(m: MenuItem, delta: number) {
-    if (selectedDay.closed) {
-      toast.error("Tempahan hari ini telah ditutup. Pilih tarikh lain.");
-      return;
-    }
-    setCart((c) => {
-      const n = Math.max(0, (c[m.id] ?? 0) + delta);
-      const next = { ...c };
-      if (n === 0) delete next[m.id];
-      else next[m.id] = n;
-      return next;
-    });
+  function add(
+  m: (typeof menuItems)[number],
+  delta: number
+) {
+  if (selectedDay.closed && delta > 0) {
+    toast.error(
+      "Tempahan hari ini telah ditutup. Pilih tarikh lain."
+    );
+    return;
   }
 
-  function confirm() {
-    try {
-      actions.preOrder(
-        child!.id,
-        cartItems.map((i) => ({ name: i.name, price: i.price, qty: i.qty })),
-      );
-      toast.success(`Pra-pesanan untuk ${selectedDay.date} disahkan!`);
-      setCart({});
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Ralat berlaku");
-    }
+  if (delta > 0 && !m.isAvailable) {
+    toast.error("This item is out of stock.");
+    return;
   }
+
+  setCart((c) => {
+    const maxQty = Math.max(
+      0,
+      Math.floor(m.availableQuantity)
+    );
+
+    const n = Math.min(
+      maxQty,
+      Math.max(0, (c[m.id] ?? 0) + delta)
+    );
+
+    const next = { ...c };
+
+    if (n === 0) {
+      delete next[m.id];
+    } else {
+      next[m.id] = n;
+    }
+
+    return next;
+  });
+}
+
 
   return (
     <>
@@ -188,7 +279,7 @@ function Canteen() {
               )}
             >
               <Leaf className="size-4" />{" "}
-              {localizeNode(info ? "Diet Approved" : "Update Diet Info", tr)}
+              {localizeNode(info ? "Diet Info Saved" : "Update Diet Info", tr)}
             </button>
           </div>
 
@@ -214,40 +305,19 @@ function Canteen() {
               ),
               tr,
             )}
-            <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px]">
-              <span className="text-muted-foreground">{tr("Allergen:")}</span>
-              <button
-                type="button"
-                aria-pressed={noPeanut}
-                onClick={() => setNoPeanut((v) => !v)}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold",
-                  noPeanut
-                    ? "bg-destructive-soft text-destructive"
-                    : "bg-muted text-muted-foreground line-through",
-                )}
-              >
-                <X className="size-3" /> {tr("No Peanuts")}
-              </button>
-              <button
-                type="button"
-                aria-pressed={noLactose}
-                onClick={() => setNoLactose((v) => !v)}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold",
-                  noLactose ? "bg-warning-soft text-warning" : "bg-muted text-muted-foreground",
-                )}
-              >
-                {tr("• Lactose Intolerant")}
-              </button>
-            </div>
+            <p className="mt-3 text-xs text-muted-foreground">
+              Dietary preferences are saved, but automatic allergen
+              filtering is not available for the current canteen menu.
+            </p>
           </Card>
 
           <div>
             <div className="mb-2 flex items-center justify-between">
               <h3 className="text-sm font-bold">{tr("Select Serving Date")}</h3>
               <span className="text-[11px] font-semibold text-primary">
-                {tr("Cut-off 12:00 AM (Midnight) Daily")}
+                {menuResult?.canteen?.preorder_cutoff_time
+                  ? `Cut-off ${menuResult.canteen.preorder_cutoff_time.slice(0, 5)}`
+                  : "Cut-off not configured"}
               </span>
             </div>
             <div className="grid grid-cols-4 gap-2">
@@ -298,130 +368,174 @@ function Canteen() {
         </div>
 
         <div className="space-y-3">
-          <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 md:mx-0 md:px-0">
-            {localizeNode(
-              (
-                [
-                  ["all", `All Items (${filtered.length})`],
-                  ["healthy", "Healthy Set"],
-                  ["bento", "Bento Box"],
-                ] as const
-              ).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setCat(k)}
-                  className={cn(
-                    "h-9 shrink-0 rounded-full px-4 text-xs font-semibold",
-                    cat === k
-                      ? "bg-primary text-primary-foreground"
-                      : "border border-border bg-card hover:bg-muted",
-                  )}
-                >
-                  {localizeNode(label, tr)}
-                </button>
-              )),
-              tr,
-            )}
+          {/* Canteen information */}
+          <div className="flex items-center justify-between gap-2">
+  <div>
+    <h3 className="text-sm font-bold">
+      {menuResult?.canteen?.name ?? "Canteen Menu"}
+    </h3>
+
+    <p className="text-xs text-muted-foreground">
+      School canteen menu
+    </p>
+  </div>
+
+  <span className="rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground">
+    All Items ({visible.length})
+  </span>
+</div>
+
+{/* Loading */}
+{menuLoading && (
+  <Card className="p-6 text-center text-sm text-muted-foreground">
+    Loading canteen menu...
+  </Card>
+)}
+
+{/* API error */}
+{!menuLoading && menuError && (
+  <Card className="p-6 text-center text-sm text-destructive">
+    {menuError}
+  </Card>
+)}
+
+{/* Empty menu */}
+{!menuLoading &&
+  !menuError &&
+  visible.length === 0 && (
+    <Card className="p-6 text-center text-sm text-muted-foreground">
+      No food items available.
+    </Card>
+  )}
+
+{/* Menu information */}
+{!menuLoading && !menuError && visible.length > 0 && (
+  <p className="text-xs text-muted-foreground">
+    Current stock only. Allergen and dietary information
+    has not been verified.
+  </p>
+)}
+
+{/* Real Odoo products */}
+<div className="grid gap-3 lg:grid-cols-2">
+  {visible.map((m) => {
+    const qty = cart[m.id] ?? 0;
+
+    const outOfStock =
+      !m.isAvailable || m.availableQuantity < 1;
+
+    return (
+      <Card
+        key={m.id}
+        className={cn(
+          "flex gap-3 p-3",
+          outOfStock && "opacity-60"
+        )}
+      >
+        {/* Odoo product image */}
+          {m.image ? (
+            <img
+              src={`data:image/png;base64,${m.image}`}
+              alt={m.name}
+              loading="lazy"
+              className="size-24 shrink-0 rounded-xl object-cover"
+            />
+          ) : (
+            <div className="grid size-24 shrink-0 place-items-center rounded-xl bg-primary-soft">
+              <Utensils className="size-9 text-primary" />
+            </div>
+          )}
+
+        <div className="flex min-w-0 flex-1 flex-col">
+
+          {/* Stock status */}
+          <div className="flex items-center gap-2 text-[10px] font-semibold">
+            <span
+              className={cn(
+                "rounded px-1.5 py-0.5",
+                outOfStock
+                  ? "bg-destructive-soft text-destructive"
+                  : "bg-success-soft text-success"
+              )}
+            >
+              {outOfStock
+                ? "Out of Stock"
+                : "Available"}
+            </span>
           </div>
 
-          {localizeNode(
-            visible.length === 0 && (
-              <Card className="p-6 text-center text-sm text-muted-foreground">
-                {tr("Tiada item sepadan dengan penapis.")}
-              </Card>
-            ),
-            tr,
-          )}
-          <div className="grid gap-3 lg:grid-cols-2">
-            {localizeNode(
-              visible.map((m) => {
-                const qty = cart[m.id] ?? 0;
-                return (
-                  <Card
-                    key={m.id}
-                    className={cn("flex gap-3 p-3", selectedDay.closed && "opacity-60")}
-                  >
-                    <img
-                      src={m.photo}
-                      alt={localizeNode(m.name, tr)}
-                      loading="lazy"
-                      className="size-24 shrink-0 rounded-xl object-cover"
-                    />
-                    <div className="flex min-w-0 flex-1 flex-col">
-                      <div className="flex items-center gap-2 text-[10px] font-semibold">
-                        <span className="rounded bg-success-soft px-1.5 py-0.5 text-success">
-                          {localizeNode(m.tag, tr)}
-                        </span>
-                        <span className="text-muted-foreground">
-                          {localizeNode(m.calories, tr)} {tr("kcal")}
-                        </span>
-                      </div>
-                      <p className="mt-1 line-clamp-2 text-sm font-bold">
-                        {localizeNode(m.name, tr)}
-                      </p>
-                      {localizeNode(
-                        m.allergens.length > 0 && (
-                          <p className="text-[10px] text-warning">
-                            {tr("Mengandungi:")}
-                            {localizeNode(" ", tr)}
-                            {localizeNode(
-                              m.allergens
-                                .map((a) => (a === "peanut" ? "kacang" : "laktosa"))
-                                .join(", "),
-                              tr,
-                            )}
-                          </p>
-                        ),
-                        tr,
-                      )}
-                      <div className="mt-auto flex items-center justify-between pt-1">
-                        <span className="text-base font-extrabold text-primary">
-                          {localizeNode(rm(m.price), tr)}
-                        </span>
-                        {localizeNode(
-                          qty === 0 ? (
-                            <button
-                              type="button"
-                              aria-label={localizeNode(`Tambah ${m.name}`, tr)}
-                              onClick={() => add(m, 1)}
-                              className="grid size-8 place-items-center rounded-full bg-primary text-primary-foreground shadow-elevated"
-                            >
-                              <Plus className="size-4" />
-                            </button>
-                          ) : (
-                            <div className="flex items-center gap-2 rounded-full bg-primary-soft p-0.5">
-                              <button
-                                type="button"
-                                aria-label={tr("Kurang")}
-                                onClick={() => add(m, -1)}
-                                className="grid size-7 place-items-center rounded-full bg-card"
-                              >
-                                <Minus className="size-3.5" />
-                              </button>
-                              <span className="w-4 text-center text-sm font-bold">
-                                {localizeNode(qty, tr)}
-                              </span>
-                              <button
-                                type="button"
-                                aria-label={tr("Tambah")}
-                                onClick={() => add(m, 1)}
-                                className="grid size-7 place-items-center rounded-full bg-primary text-primary-foreground"
-                              >
-                                <Plus className="size-3.5" />
-                              </button>
-                            </div>
-                          ),
-                          tr,
-                        )}
-                      </div>
-                    </div>
-                  </Card>
-                );
-              }),
-              tr,
+          {/* Product name */}
+          <p className="mt-1 line-clamp-2 text-sm font-bold">
+            {m.name}
+          </p>
+
+          {/* Available stock */}
+          <p className="text-[11px] text-muted-foreground">
+            {m.availableQuantity} available in stock
+          </p>
+
+          {/* Allergen information */}
+          <p className="text-[10px] text-warning">
+            Allergen information unavailable
+          </p>
+
+          {/* Price and quantity */}
+          <div className="mt-auto flex items-center justify-between pt-2">
+
+            <span className="text-base font-extrabold text-primary">
+              {rm(m.price)}
+            </span>
+
+            {qty === 0 ? (
+              <button
+                type="button"
+                aria-label={`Add ${m.name}`}
+                disabled={
+                  outOfStock || selectedDay.closed
+                }
+                onClick={() => add(m, 1)}
+                className="grid size-8 place-items-center rounded-full bg-primary text-primary-foreground shadow-elevated disabled:opacity-40"
+              >
+                <Plus className="size-4" />
+              </button>
+            ) : (
+              <div className="flex items-center gap-2 rounded-full bg-primary-soft p-0.5">
+
+                <button
+                  type="button"
+                  aria-label="Decrease quantity"
+                  onClick={() => add(m, -1)}
+                  className="grid size-7 place-items-center rounded-full bg-card"
+                >
+                  <Minus className="size-3.5" />
+                </button>
+
+                <span className="w-4 text-center text-sm font-bold">
+                  {qty}
+                </span>
+
+                <button
+                  type="button"
+                  aria-label="Increase quantity"
+                  disabled={
+                    outOfStock ||
+                    selectedDay.closed ||
+                    qty >= Math.floor(m.availableQuantity)
+                  }
+                  onClick={() => add(m, 1)}
+                  className="grid size-7 place-items-center rounded-full bg-primary text-primary-foreground disabled:opacity-40"
+                >
+                  <Plus className="size-3.5" />
+                </button>
+
+              </div>
             )}
           </div>
+        </div>
+      </Card>
+    );
+  })}
+</div>
 
           {localizeNode(
             tipOpen && (
@@ -469,8 +583,8 @@ function Canteen() {
                   {localizeNode(selectedDay.date, tr)}
                 </p>
               </div>
-              <Button onClick={confirm} className="h-10 rounded-xl">
-                {tr("Sahkan Pra-Pesan")}
+              <Button disabled className="h-10 rounded-xl">
+                Payment coming soon
               </Button>
             </div>
           </div>
@@ -485,9 +599,6 @@ function Canteen() {
         initial={info}
         onSave={(v) => {
           actions.setDietInfo(child.id, v);
-          setNoPeanut(v.allergies.includes("Peanuts"));
-          setNoLactose(v.allergies.some((a) => a.startsWith("Lactose")));
-          setDiet(true);
           setCart({});
           toast.success("Maklumat diet disimpan");
           setDietOpen(false);

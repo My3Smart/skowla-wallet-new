@@ -2,7 +2,7 @@ import { useLanguage } from "@/hooks/use-language";
 import { localizeNode } from "@/lib/i18n";
 import { LanguageToggle } from "@/components/skowla/LanguageToggle";
 import { Link } from "@tanstack/react-router";
-import { ArrowDownLeft, ArrowUpRight, Bell, LogOut, Menu, Moon, Sun } from "lucide-react";
+import { Bell, LogOut, Menu, Moon, Sun, School, CheckCheck, Loader2, } from "lucide-react";
 import { useState } from "react";
 import { useLogout } from "@/components/skowla/AppShell";
 import { CapLogo } from "@/components/skowla/Brand";
@@ -13,14 +13,28 @@ import { Switch } from "@/components/ui/switch";
 import { fmtDateTime } from "@/lib/format";
 import { useParentProfile } from "@/hooks/use-parent-profile";
 import { actions, rm, useAppState } from "@/lib/store";
+import { useWalletNotifications } from "@/hooks/use-wallet-notifications";
 
 export function ParentHeader({ subtitle, menu = false }: { subtitle?: string; menu?: boolean }) {
-  const { t: tr, locale } = useLanguage();
+  const { t: tr } = useLanguage();
   const [notifOpen, setNotifOpen] = useState(false);
   const [acctOpen, setAcctOpen] = useState(false);
-  const { transactions, children, walletBalance, settings } = useAppState();
+
+  const { children, walletBalance, settings } = useAppState();
+
   const logout = useLogout();
   const me = useParentProfile();
+
+  const {
+    notifications,
+    unreadCount,
+    loading,
+    updating,
+    error,
+    refresh,
+    markAsRead,
+    markAllAsRead,
+  } = useWalletNotifications(notifOpen);
 
   return (
     <>
@@ -51,9 +65,19 @@ export function ParentHeader({ subtitle, menu = false }: { subtitle?: string; me
           )}
         </div>
         <div className="ml-auto flex items-center gap-1.5">
-          <IconButton label={tr("Notifications")} onClick={() => setNotifOpen(true)}>
+          <IconButton
+            label={`${tr("Notifications")} (${unreadCount})`}
+            onClick={() => setNotifOpen(true)}
+          >
             <Bell className="size-5" />
-            <span className="absolute top-1.5 right-2 size-2 rounded-full bg-destructive ring-2 ring-background" />
+
+            {unreadCount > 0 && (
+              <span
+                className="absolute -right-0.5 -top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-bold text-white ring-2 ring-background"
+              >
+                {unreadCount > 99 ? "99+" : unreadCount}
+              </span>
+            )}
           </IconButton>
           <button type="button" aria-label={tr("Account")} onClick={() => setAcctOpen(true)}>
             <PersonAvatar name={me.name} photo={me.photo} className="size-9" />
@@ -62,40 +86,136 @@ export function ParentHeader({ subtitle, menu = false }: { subtitle?: string; me
       </header>
 
       <Sheet open={notifOpen} onOpenChange={setNotifOpen}>
-        <SheetContent side="right" className="w-[22rem] max-w-full p-0">
-          <SheetHeader className="border-b border-border p-5">
+        <SheetContent
+          side="right"
+          className="flex h-full w-[22rem] max-w-full flex-col gap-0 p-0"
+        >
+          <SheetHeader className="shrink-0 border-b border-border p-5 pr-12">
             <SheetTitle>{tr("Notifikasi")}</SheetTitle>
+
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <p className="text-xs text-muted-foreground">
+                {unreadCount} {tr("unread notifications")}
+              </p>
+
+              {unreadCount > 0 && (
+                <button
+                  type="button"
+                  disabled={updating || loading}
+                  onClick={() => void markAllAsRead()}
+                  className="flex items-center gap-1 text-xs font-semibold text-primary hover:underline disabled:opacity-50"
+                >
+                  <CheckCheck className="size-4" />
+                  {tr("Mark all as read")}
+                </button>
+              )}
+            </div>
           </SheetHeader>
-          <div className="divide-y divide-border overflow-y-auto">
-            {localizeNode(
-              transactions.slice(0, 8).map((t) => (
-                <div key={t.id} className="flex items-center gap-3 px-5 py-3.5">
-                  <span
-                    className={`grid size-9 shrink-0 place-items-center rounded-full ${t.amount > 0 ? "bg-success-soft text-success" : "bg-primary-soft text-primary"}`}
-                  >
-                    {localizeNode(
-                      t.amount > 0 ? (
-                        <ArrowDownLeft className="size-4" />
-                      ) : (
-                        <ArrowUpRight className="size-4" />
-                      ),
-                      tr,
-                    )}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold">{localizeNode(t.title, tr)}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {localizeNode(fmtDateTime(t.at), tr)}
-                    </p>
-                  </div>
-                  <span className={`text-sm font-bold ${t.amount > 0 ? "text-success" : ""}`}>
-                    {localizeNode(t.amount > 0 ? "+" : "-", tr)}
-                    {localizeNode(rm(Math.abs(t.amount)), tr)}
-                  </span>
-                </div>
-              )),
-              tr,
+
+          <div className="min-h-0 flex-1 overflow-y-auto">
+
+            {/* Error message */}
+            {error && (
+              <div className="border-b border-border p-5">
+                <p className="text-sm text-destructive">
+                  {tr(error)}
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => void refresh(true)}
+                  className="mt-2 text-xs font-semibold text-primary"
+                >
+                  {tr("Try again")}
+                </button>
+              </div>
             )}
+
+            {/* Loading */}
+            {loading && notifications.length === 0 && (
+              <div className="flex flex-col items-center justify-center gap-3 py-12">
+                <Loader2 className="size-6 animate-spin text-primary" />
+
+                <p className="text-sm text-muted-foreground">
+                  {tr("Loading notifications...")}
+                </p>
+              </div>
+            )}
+
+            {/* Empty state */}
+            {!loading && !error && notifications.length === 0 && (
+              <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
+                <div className="mb-4 grid size-16 place-items-center rounded-full bg-muted">
+                  <Bell className="size-7 text-muted-foreground" />
+                </div>
+
+                <p className="text-sm font-semibold">
+                  {tr("No notifications")}
+                </p>
+
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {tr("Your notifications will appear here.")}
+                </p>
+              </div>
+            )}
+
+            {/* Notification list */}
+            <div className="divide-y divide-border">
+              {notifications.map((notification) => {
+                const isUnread = !notification.read_at;
+
+                return (
+                  <button
+                    key={notification.id}
+                    type="button"
+                    disabled={updating || loading || !isUnread}
+                    onClick={() => {
+                      if (isUnread) {
+                        void markAsRead(notification.id);
+                      }
+                    }}
+                    className={`flex w-full items-start gap-3 px-5 py-4 text-left transition-colors ${
+                      isUnread
+                        ? "bg-primary/5 hover:bg-primary/10"
+                        : "bg-background"
+                    }`}
+                  >
+                    {/* Notification icon */}
+                    <span className="grid size-10 shrink-0 place-items-center rounded-full bg-success-soft text-success">
+                      {notification.type === "attendance_check_in" ? (
+                        <School className="size-5" />
+                      ) : (
+                        <Bell className="size-5" />
+                      )}
+                    </span>
+
+                    {/* Notification content */}
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className={`text-sm ${
+                          isUnread ? "font-bold" : "font-semibold"
+                        }`}
+                      >
+                        {tr(notification.title)}
+                      </p>
+
+                      <p className="mt-1 break-words text-xs leading-relaxed text-muted-foreground">
+                        {notification.message}
+                      </p>
+
+                      <p className="mt-2 text-[10px] text-muted-foreground">
+                        {fmtDateTime(notification.created_at)}
+                      </p>
+                    </div>
+
+                    {/* Unread indicator */}
+                    {isUnread && (
+                      <span className="mt-2 size-2 shrink-0 rounded-full bg-primary" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </SheetContent>
       </Sheet>
